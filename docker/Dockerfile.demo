@@ -1,0 +1,69 @@
+# DISO (ICRA 2024): headless demo on the public Aracati2017 bag, CPU only.
+#
+# Lighter than docker/diso.DockerFile: OpenCV 4.2, PCL 1.10 and Eigen 3.3 come from Ubuntu 20.04;
+# only g2o, fmt and Sophus are built from source, at the commits of docker/diso.DockerFile.
+#
+# Build (from the repository root):
+#   docker build -t osrr/senseroboticslab__diso:demo -f docker/Dockerfile.demo .
+# Data (4.4 GB, sequences 1 and 2 of the paper):
+#   docker run --rm -v <data>:/data osrr/senseroboticslab__diso:demo python3 /opt/demo/fetch_data.py /data
+# Run (about 42 minutes, 36 of them playback at the authors' rate of 0.8; results in <out>).
+# <data> and <out> must be writable by uid 1000, the user of the image:
+#   docker run --rm -v <data>:/data:ro -v <out>:/out osrr/senseroboticslab__diso:demo
+FROM ros:noetic-perception-focal
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG JOBS=2
+
+# snapshots.ros.org answers 403 Forbidden: use packages.ros.org with the current key.
+RUN rm -f /etc/apt/sources.list.d/ros1-snapshots.list \
+    && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL --retry 5 https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+       -o /usr/share/keyrings/ros-archive-keyring.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros/ubuntu focal main" \
+       > /etc/apt/sources.list.d/ros1-latest.list \
+    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git build-essential cmake libsuitesparse-dev libgl1-mesa-dev libglu1-mesa-dev \
+        ros-noetic-geodesy ros-noetic-dynamic-reconfigure \
+        python3-numpy python3-yaml python3-colorama \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone -q https://github.com/fmtlib/fmt.git /tmp/fmt \
+    && git -C /tmp/fmt checkout -q c240d98ffd37b65ee7c27185c62a2cbc093ff185 \
+    && cmake -S /tmp/fmt -B /tmp/fmt/build -DFMT_TEST=OFF -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /tmp/fmt/build -j"${JOBS}" --target install && rm -rf /tmp/fmt
+RUN git clone -q https://github.com/RainerKuemmerle/g2o.git /tmp/g2o \
+    && git -C /tmp/g2o checkout -q 21b7ce45c9c129879f800a7047d3e4be7251444f \
+    && cmake -S /tmp/g2o -B /tmp/g2o/build -DCMAKE_BUILD_TYPE=Release \
+       -DG2O_BUILD_APPS=OFF -DG2O_BUILD_EXAMPLES=OFF \
+    && cmake --build /tmp/g2o/build -j"${JOBS}" --target install && rm -rf /tmp/g2o && ldconfig
+RUN git clone -q https://github.com/strasdat/Sophus.git /tmp/sophus \
+    && git -C /tmp/sophus checkout -q 49a7e1286910019f74fb4f0bb3e213c909f8e1b7 \
+    && cmake -S /tmp/sophus -B /tmp/sophus/build -DBUILD_SOPHUS_TESTS=OFF -DBUILD_SOPHUS_EXAMPLES=OFF \
+    && cmake --build /tmp/sophus/build -j"${JOBS}" --target install && rm -rf /tmp/sophus
+
+# Command-velocity odometry node (/odom_pose), and the evaluation toolbox cited by the paper.
+RUN mkdir -p /ws/src \
+    && git clone -q https://github.com/SenseRoboticsLab/Aracati2017_DISO.git /ws/src/Aracati2017_DISO \
+    && git -C /ws/src/Aracati2017_DISO checkout -q ccdf621298451b3eab88463a4435837772173389 \
+    && git clone -q https://github.com/uzh-rpg/rpg_trajectory_evaluation.git /opt/rpg_trajectory_evaluation \
+    && git -C /opt/rpg_trajectory_evaluation checkout -q 8c8ceec
+
+COPY CMakeLists.txt package.xml /ws/src/DISO/
+COPY config /ws/src/DISO/config
+COPY include /ws/src/DISO/include
+COPY launch /ws/src/DISO/launch
+COPY src /ws/src/DISO/src
+# CMakeLists.txt asks for OpenCV 3.2, which refuses Ubuntu's OpenCV 4.2; the code itself builds with both.
+RUN sed -i 's/find_package(OpenCV 3.2 REQUIRED)/find_package(OpenCV REQUIRED)/' /ws/src/DISO/CMakeLists.txt \
+    && source /opt/ros/noetic/setup.bash && cd /ws && catkin_make -j"${JOBS}"
+
+COPY docker/demo /opt/demo
+# The trajectories are written to a path hard-coded in System.cpp and Track.cpp; the folders must exist.
+RUN useradd -m -u 1000 demo \
+    && mkdir -p /home/da/project/ros/direct_sonar_ws/src/direct_sonar_odometry/{evaluation,debug,results} /out \
+    && chown -R demo:demo /home/da /out
+ENV ROSCONSOLE_STDOUT_LINE_BUFFERED=1 PYTHONUNBUFFERED=1
+USER demo
+WORKDIR /home/demo
+CMD ["bash", "/opt/demo/run_demo.bash"]
