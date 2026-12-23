@@ -1,0 +1,17 @@
+<launch>
+  <!-- upstream aracati2017.launch + Aracati2017_DISO/run.launch without RViz, rqt and the aerial-image viewer -->
+  <arg name="bag"/>
+  <arg name="rate" default="0.8"/>
+  <arg name="start" default="60"/>
+  <arg name="config" default="$(find direct_sonar_odometry)/config/config_aracati2017.yaml"/>
+  <param name="use_sim_time" value="true"/>
+  <node pkg="aracati2017" type="odom" name="odom" output="screen">
+    <remap from="/pose" to="/pose_gt"/>
+    <param name="odom_frame_id" value="odom"/>
+    <param name="base_frame_id" value="son"/>
+  </node>
+  <node pkg="direct_sonar_odometry" type="aracati2017_node" name="direct_sonar_odometry_node"
+        args="$(arg config)" output="screen"/>
+  <node pkg="rosbag" type="play" name="rosbag_play" output="screen" required="true"
+        args="$(arg bag) --clock -d 5 -r $(arg rate) -s $(arg start) -q --topics /pose_gt /cmd_vel /son/compressed"/>
+</launch>
